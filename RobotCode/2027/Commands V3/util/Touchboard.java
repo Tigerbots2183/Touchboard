@@ -1,10 +1,9 @@
-// Library Version 2.3-27
+// Library Version 2.3-27:CV3
 
 package first.robot.util;
 
 import java.util.HashMap;
 import java.util.concurrent.atomic.AtomicInteger;
-import java.util.function.BooleanSupplier;
 import java.util.function.Supplier;
 
 import org.wpilib.networktables.BooleanPublisher;
@@ -15,10 +14,8 @@ import org.wpilib.networktables.NetworkTable;
 import org.wpilib.networktables.NetworkTableInstance;
 import org.wpilib.networktables.PubSubOption;
 import org.wpilib.networktables.StringSubscriber;
-import org.wpilib.command2.Command;
-import org.wpilib.command2.CommandScheduler;
-import org.wpilib.command2.Commands;
-import org.wpilib.command2.button.Trigger;
+import org.wpilib.command3.Command;
+import org.wpilib.command3.Trigger;
 
 public class Touchboard {
 
@@ -61,7 +58,12 @@ public class Touchboard {
         datatable.getBooleanTopic(topic).publish();
         final BooleanSubscriber dataSubscriber = datatable.getBooleanTopic(topic).subscribe(false);
 
-        return new Trigger(() -> dataSubscriber.get()).whileTrue(Commands.deferredProxy(command).ignoringDisable(true));
+        String key = nextBindingKey(topic);
+
+        return new Trigger(() -> dataSubscriber.get())
+                .whileTrue(Command.noRequirements((coro) -> {
+                    coro.await(command.get());
+                }).named("TouchboardProxier: " + key));
     }
 
     /**
@@ -73,8 +75,14 @@ public class Touchboard {
      * @return The trigger for the action button.
      */
     public static Trigger bindActionButton(String topic, Runnable runnable) {
+        String key = nextBindingKey(topic);
 
-        return bindActionButton(topic, Commands.run(runnable).ignoringDisable(true));
+        return bindActionButton(topic, Command.noRequirements((coro) -> {
+            while (true) {
+                runnable.run();
+                coro.yield();
+            }
+        }).named("TouchboardRunnable: " + key));
     }
 
     // Toggle Button Methods
@@ -111,12 +119,18 @@ public class Touchboard {
                 PubSubOption.pollStorage(2),
                 PubSubOption.KEEP_DUPLICATES);
 
-        BooleanSubscriber stateSubscriber = datatable.getBooleanTopic(topic).subscribe(false);
+        BooleanSubscriber valueSubscriber = datatable.getBooleanTopic(topic).subscribe(false);
 
         String key = nextBindingKey(topic);
 
         return new Trigger(() -> queueSubscriber.readQueueValues().length > 0)
-                .onTrue(selfCancelingCommand(key, command, () -> stateSubscriber.get()));
+                .onTrue(Command.noRequirements((coro) -> {
+                    coro.fork(command.get());
+                    while (valueSubscriber.get()) {
+                        // Keeps command alive until toggle is turned off.
+                        coro.yield();
+                    }
+                }).named("TouchboardProxier: " + key));
     }
 
     /**
@@ -129,8 +143,15 @@ public class Touchboard {
      * @return The trigger for the toggle button.
      */
     public static Trigger bindToggleButton(String topic, Runnable runnable) {
+        String key = nextBindingKey(topic);
 
-        return bindToggleButton(topic, Commands.run(runnable).ignoringDisable(true));
+        return bindToggleButton(topic, Command.noRequirements((coro) -> {
+            while (true) {
+                runnable.run();
+                coro.yield();
+            }
+        }).named("TouchboardRunnable: " + key));
+
     }
 
     // One Shot Button methods
@@ -150,7 +171,10 @@ public class Touchboard {
 
         Trigger trigger = new Trigger(() -> dataSubscriber.get());
 
-        return trigger.onTrue(command).onTrue(Commands.runOnce(() -> dataPublisher.set(false)).ignoringDisable(true));
+        String key = nextBindingKey(topic);
+
+        return trigger.onTrue(command).onTrue(Command.noRequirements(
+                (coro) -> dataPublisher.set(false)).named("TouchboardReturner: " + key));
     }
 
     /**
@@ -167,15 +191,17 @@ public class Touchboard {
         final BooleanPublisher dataPublisher = datatable.getBooleanTopic(topic).publish();
         final BooleanSubscriber dataSubscriber = datatable.getBooleanTopic(topic).subscribe(false);
 
-        Trigger trigger = new Trigger(() -> dataSubscriber.get());
-
         String key = nextBindingKey(topic);
 
-        trigger.onTrue(selfCancelingCommand(key, command));
+        Command proxy = Command.noRequirements(
+                (coro) -> {
+                    coro.await(command.get());
+                }).named("TouchboardProxier: " + key);
 
-        trigger.onTrue(Commands.runOnce(() -> dataPublisher.set(false)).ignoringDisable(true));
+        return new Trigger(() -> dataSubscriber.get())
+                .onTrue(Command.noRequirements((coro) -> dataPublisher.set(false)).named("TouchboardResetter: " + key))
+                .onTrue(proxy);
 
-        return trigger;
     }
 
     /**
@@ -187,8 +213,10 @@ public class Touchboard {
      * @return The trigger for the one shot button.
      */
     public static Trigger bindOneShotButton(String topic, Runnable runnable) {
-
-        return bindOneShotButton(topic, Commands.runOnce(runnable).ignoringDisable(true));
+        String key = nextBindingKey(topic);
+        return bindOneShotButton(topic, Command.noRequirements((coro) -> {
+            runnable.run();
+        }).named("TouchboardRunnable: " + key));
     }
 
     private static HashMap<String, BooleanSubscriber> BooleanSubscriberMap = new HashMap<String, BooleanSubscriber>();
@@ -242,11 +270,12 @@ public class Touchboard {
 
         Trigger trigger = new Trigger(() -> dataSubscriber.readQueueValues().length > 0);
 
-        trigger.onTrue(Commands.runOnce(() -> {
+        trigger.onTrue(Command.noRequirements((coro) -> {
             feedbackPublisher.set(feedbackSubscriber.get());
 
-            CommandScheduler.getInstance().schedule(command);
-        }).ignoringDisable(true));
+            coro.await(command);
+            // Scheduler.getDefault().schedule(command);
+        }).named("FeedbackHandler: " + topic));
 
         // trigger.onTrue(selfCancelingCommand(topic, command));
 
@@ -263,6 +292,7 @@ public class Touchboard {
      *                moved.
      * @return The trigger for the axis.
      */
+
     public static Trigger bindAxis(String topic, Supplier<Command> command) {
         datatable.getDoubleTopic(topic).publish();
 
@@ -275,11 +305,14 @@ public class Touchboard {
 
         Trigger trigger = new Trigger(() -> dataSubscriber.readQueueValues().length > 0);
         String key = nextBindingKey(topic);
-        trigger.onTrue(Commands.runOnce(() -> {
+
+        trigger.onTrue(Command.noRequirements((coro) -> {
             feedbackPublisher.set(feedbackSubscriber.get());
 
-            CommandScheduler.getInstance().schedule(selfCancelingCommand(key, command));
-        }).ignoringDisable(true));
+            coro.await(command.get());
+
+            // Scheduler.getDefault().schedule(selfCancelingCommand(key, command));
+        }).named("TouchboardProxier: " + key));
 
         // trigger.onTrue(selfCancelingCommand(topic, command));
 
@@ -297,7 +330,11 @@ public class Touchboard {
      * @return The trigger for the axis.
      */
     public static Trigger bindAxis(String topic, Runnable runnable) {
-        return bindAxis(topic, () -> Commands.runOnce(runnable).ignoringDisable(true));
+        String key = nextBindingKey(topic);
+
+        return bindAxis(topic, Command.noRequirements((coro) -> {
+            runnable.run();
+        }).named("TouchboardRunnable: " + key));
     }
 
     // Number Component Methods
@@ -316,7 +353,6 @@ public class Touchboard {
 
         DoubleSubscriber dataSubscriber = datatable.getDoubleTopic(topic).subscribe(0,
                 PubSubOption.pollStorage(1), PubSubOption.KEEP_DUPLICATES);
-
         return new Trigger(() -> dataSubscriber.readQueueValues().length > 0)
                 .onTrue(command);
     }
@@ -339,7 +375,9 @@ public class Touchboard {
         String key = nextBindingKey(topic);
 
         return new Trigger(() -> dataSubscriber.readQueueValues().length > 0)
-                .onTrue(selfCancelingCommand(key, command));
+                .onTrue(Command.noRequirements((coro) -> {
+                    coro.await(command.get());
+                }).named("TouchboardProxier: " + key));
     }
 
     /**
@@ -352,7 +390,11 @@ public class Touchboard {
      * @return The trigger for the number component.
      */
     public static Trigger bindNumberComponent(String topic, Runnable runnable) {
-        return bindNumberComponent(topic, () -> Commands.runOnce(runnable).ignoringDisable(true));
+        String key = nextBindingKey(topic);
+
+        return bindNumberComponent(topic, Command.noRequirements((coro) -> {
+            runnable.run();
+        }).named("TouchboardRunnable: " + key));
     }
 
     // Array of doubleSubscribers to avoid recreation on every trigger
@@ -419,11 +461,13 @@ public class Touchboard {
 
         StringSubscriber dataSubscriber = datatable.getStringTopic(topic).subscribe("",
                 PubSubOption.pollStorage(2), PubSubOption.KEEP_DUPLICATES);
-        
+
         String key = nextBindingKey(topic);
 
         return new Trigger(() -> dataSubscriber.readQueueValues().length > 0)
-                .onTrue(selfCancelingCommand(key, command));
+                .onTrue(Command.noRequirements((coro) -> {
+                    coro.await(command.get());
+                }).named("TouchboardProxier: " + key));
     }
 
     /**
@@ -436,7 +480,11 @@ public class Touchboard {
      * @return The trigger for the dropdown.
      */
     public static Trigger bindDropdown(String topic, Runnable runnable) {
-        return bindDropdown(topic, () -> Commands.runOnce(runnable).ignoringDisable(true));
+        String key = nextBindingKey(topic);
+
+        return bindDropdown(topic, Command.noRequirements((coro) -> {
+            runnable.run();
+        }).named("TouchboardRunnable: " + key));
     }
 
     // Opt Group Methods
@@ -476,7 +524,9 @@ public class Touchboard {
         String key = nextBindingKey(topic);
 
         return new Trigger(() -> dataSubscriber.readQueueValues().length > 0)
-                .onTrue(selfCancelingCommand(key, command));
+                .onTrue(Command.noRequirements((coro) -> {
+                    coro.await(command.get());
+                }).named("TouchboardProxier: " + key));
     }
 
     /**
@@ -489,7 +539,11 @@ public class Touchboard {
      * @return The trigger for the opt group.
      */
     public static Trigger bindOptGroup(String topic, Runnable runnable) {
-        return bindOptGroup(topic, () -> Commands.runOnce(runnable).ignoringDisable(true));
+        String key = nextBindingKey(topic);
+
+        return bindOptGroup(topic, Command.noRequirements((coro) -> {
+            runnable.run();
+        }).named("TouchboardRunnable: " + key));
     }
 
     private static HashMap<String, StringSubscriber> StringSubscriberMap = new HashMap<String, StringSubscriber>();
@@ -522,52 +576,10 @@ public class Touchboard {
     }
 
     // Helper Methods:
-
-    private static final HashMap<String, Command> selfCancelingCommands = new HashMap<>();
     private static final AtomicInteger commandBindingCounter = new AtomicInteger(0);
 
     private static String nextBindingKey(String topic) {
         return topic + "#" + commandBindingCounter.incrementAndGet();
     }
 
-    /**
-     * Creates a self-canceling command that will cancel any previous command with
-     * the same topic when it is scheduled.
-     * 
-     * @param key             The unique key generated.
-     * @param commandSupplier The supplier that will provide the command to run when
-     *                        the button is pressed.
-     * @param shouldRun       Disables current command if false
-     * @return The self-canceling command.
-     */
-    private static Command selfCancelingCommand(String key, Supplier<Command> commandSupplier,
-            BooleanSupplier shouldRun) {
-        return Commands.runOnce(() -> {
-            Command previousCommand = selfCancelingCommands.get(key);
-            if (previousCommand != null) {
-                previousCommand.cancel();
-            }
-
-            if (shouldRun.getAsBoolean()) {
-                Command newCommand = Commands.deferredProxy(commandSupplier).ignoringDisable(true);
-                selfCancelingCommands.put(key, newCommand);
-                CommandScheduler.getInstance().schedule(newCommand);
-            } else {
-                selfCancelingCommands.remove(key);
-            }
-        }).ignoringDisable(true);
-    }
-
-    /**
-     * Creates a self-canceling command that will cancel any previous command with
-     * the same topic when it is scheduled.
-     * 
-     * @param topic           The topic assigned in touchboard.
-     * @param commandSupplier The supplier that will provide the command to run when
-     *                        the button is pressed.
-     * @return The self-canceling command.
-     */
-    private static Command selfCancelingCommand(String topic, Supplier<Command> commandSupplier) {
-        return selfCancelingCommand(topic, commandSupplier, () -> true);
-    }
 }

@@ -1,11 +1,14 @@
 # 2.5.0
+
+- Commands V3 Support (Recently added, no app update needed)
+
 - Added Graph Component
     - A custom gpu accelerated graph drawer with zooming and panning on both axis, took forever to make. 
 
 - Added Color Coder Component
     - This component allows you to set colors for predefined values.
 
-- Added Support for WPILIB 2027 Alpha, No command v3 support just yet, but it is in the works
+- Added Support for WPILIB 2027 Alpha
 
 - Added support for the Tunable API for WPILIB 2027
     - Sendable Chooser Support has been added
@@ -34,7 +37,7 @@
 - Bandwidth has been majorly reduced
     - Topics now only share their name until you make a component with them
 
-- Robot library overhaul (Commands v3 library in the works)
+- Robot library overhaul
     - Robot library has been overhauled to use proxy commands instead of manual command scheduling and canceling workaound. 
     - A 2027 version of the library has been made and tested with Alpha 7 for commands v2. 
 
