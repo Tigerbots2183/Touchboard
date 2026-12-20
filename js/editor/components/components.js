@@ -24,7 +24,7 @@
 
 import { changeSimilarInputs, addEditHandler } from "../editorUi.js"
 import { setSelectOpener, toastMessage } from "../../ui.js"
-import { connectionDate, subscribedTopics, nt4Client, getStructValue, subscribeOrQueue, isConnected, compatabilityYear } from "../../coms.js"
+import { connectionDate, connectionSession, subscribedTopics, nt4Client, getStructValue, subscribeOrQueue, isConnected, compatabilityYear } from "../../coms.js"
 import { hslToHex, objectIncludes } from "../../../lib/util.js"
 import { addToRender } from "../../renderer.js"
 import { initGraph, CONVERSIONRATE, startTime, startTimeChanged, queueForStartTimeIfRequired } from "./graph.js"
@@ -352,6 +352,8 @@ export function createDropdown(name, topic, append = false, autoSend = false, he
     addEditHandler(dropdown.div, "string")
     bindComponent(dropdown.div, "select")
 
+    let isTunableChooser = topic.endsWith("/selected/tune")
+
     let dropdownHandler = (value) => {
         let comp = dropdown.div
 
@@ -364,7 +366,7 @@ export function createDropdown(name, topic, append = false, autoSend = false, he
 
         let options = JSON.parse(comp.attr('data-componentOptions'))
 
-        if (value == "") {
+        if (value == "" && !isTunableChooser) {
             let exists = false;
             for (let i = 0; i < options.length; i++) {
                 // console.log(options[i].value, comp.attr("data-value"), options[i].value == comp.attr("data-value"))
@@ -413,7 +415,7 @@ export function createDropdown(name, topic, append = false, autoSend = false, he
         // 'topicChangeHandler': 
     }
 
-    addSubscribedReference(valueChangeReference)
+    addSubscribedReference(valueChangeReference, !isTunableChooser)
 
     return dropdown
 }
@@ -468,6 +470,8 @@ export function createOptGroup(name, topic, append, autoSend = false, hex = 0, i
     bindComponent(optGroup.div, "buttonOptGroup")
 
 
+    let isTunableChooser = topic.endsWith("/selected/tune")
+
     let optGroupHandler = (value) => {
         // let $ct = $(event.target)
         let comp = optDiv
@@ -477,7 +481,7 @@ export function createOptGroup(name, topic, append, autoSend = false, hex = 0, i
 
         let options = JSON.parse(comp.attr('data-componentOptions'))
 
-        if (value == "") {
+        if (value == "" && !isTunableChooser) {
             let exists = false;
             for (let i = 0; i < options.length; i++) {
                 // console.log(options[i].value, comp.attr("data-value"), options[i].value == comp.attr("data-value"))
@@ -534,7 +538,7 @@ export function createOptGroup(name, topic, append, autoSend = false, hex = 0, i
         'valueHandeler': optGroupHandler,
     }
 
-    addSubscribedReference(valueChangeReference)
+    addSubscribedReference(valueChangeReference, !isTunableChooser)
 
     return optGroup
 
@@ -1446,6 +1450,19 @@ export function createTunableInterface(displayName, topic, append, subComponent,
 
     if (topic == "esc-UNSET-esc" || topic == "esc-UNDEFINED-esc") return tunableInterface
 
+    let isChooserComponent = (
+        subComponent == "select" || subComponent == "buttonOptGroup" ||
+        (typeof subComponent == "object" && subComponent !== null && (subComponent.type == "select" || subComponent.type == "buttonOptGroup"))
+    );
+    let chooserSuffixRegex = /(\.type|options|default|active|selected\/(value|tune))$/;
+    let isChooserTopic = isChooserComponent && chooserSuffixRegex.test(topic);
+    let baseTopic = isChooserTopic ? topic.replace(chooserSuffixRegex, '') : null;
+
+    if (isChooserTopic) {
+        topic = baseTopic + ".type";
+        tunableInterface.attr("data-topic", topic);
+    }
+
     let compObj = {
 
         topic: topic,
@@ -1453,7 +1470,7 @@ export function createTunableInterface(displayName, topic, append, subComponent,
     };
 
     if (typeof subComponent == "string") {
-        compObj.displayName = topic.replace(/\.type$/, '').replace("/Tunables/", "").replace("/", "")
+        compObj.displayName = (isChooserTopic ? baseTopic : topic).replace(/\.type$/, '').replace("/Tunables/", "").replace("/", "")
         compObj.type = subComponent
         compObj.persist = false
         compObj.autoSend = false
@@ -1463,9 +1480,8 @@ export function createTunableInterface(displayName, topic, append, subComponent,
             compObj.max = ""
         }
 
-        if (subComponent == "select" || subComponent == "buttonOptGroup") {
-            compObj.topic = topic.replace(/\.type$/, '') + "selected/value"
-            subscribeOrQueue(compObj.topic)
+        if (isChooserTopic) {
+            compObj.topic = baseTopic + "selected/tune"
             compObj.componentOptions = JSON.stringify([])
         }
         if (subComponent == "select") {
@@ -1477,28 +1493,134 @@ export function createTunableInterface(displayName, topic, append, subComponent,
         compObj.persist = false
         compObj.autoSend = false
 
-        if (subComponent.type == "select" || subComponent.type == "buttonOptGroup") {
-            compObj.topic = topic.replace(/\.type$/, '') + "selected/value"
-            subscribeOrQueue(compObj.topic)
+        if (isChooserTopic) {
+            compObj.topic = baseTopic + "selected/tune"
         }
     }
 
     // console.log(compObj.topic)
     makeComponentFromJson(compObj).appendTo(tunableInterface).addClass("tunableInterfaced").removeClass("editableComponent")
 
-    if ((subComponent.type == "select" || subComponent.type == "buttonOptGroup" || subComponent == "select" || subComponent == "buttonOptGroup") && topic.includes(".type")) {
+    if (isChooserTopic) {
+        let tuneTopic = baseTopic + "selected/tune";
+        let valueTopic = baseTopic + "selected/value";
+        let optionsTopic = baseTopic + "options";
 
+        let hasOptions = false;
+        let hasReceivedSelectedValue = false;
+        let latestSelectedValue = undefined;
+        let lastSession = connectionSession;
 
-        let baseTopic = topic.replace(/\.type$/, '');
+        let resetIfNewSession = () => {
+            if (lastSession !== connectionSession) {
+                hasOptions = false;
+                hasReceivedSelectedValue = false;
+                latestSelectedValue = undefined;
+                lastSession = connectionSession;
+            }
+        }
+
+        let setChooserUiValue = (comp, value) => {
+            let compType = comp.attr("data-componenttype");
+
+            if (compType === "select") {
+                let children$ = comp.find(".selectOption");
+                let valueComp;
+                for (let i = 0; i < children$.length; i++) {
+                    if (children$.eq(i).attr("data-value") == value + "") {
+                        valueComp = children$.eq(i);
+                        break;
+                    }
+                }
+
+                if (valueComp == undefined) {
+                    comp.attr("data-value", "").attr("data-index", -1);
+                    comp.css("background-color", "#7777776b")
+                        .children(".selectTitle")
+                        .text(value === "" ? "-Unset-" : "-Undefined-")
+                        .attr("data-attemptedValue", value);
+                    return;
+                }
+
+                comp.attr("data-value", value)
+                    .css("background-color", valueComp.attr("data-hex") + "6b")
+                    .attr("data-index", valueComp.attr("data-index"));
+                comp.children(".selectTitle").text(valueComp.text());
+            } else if (compType === "buttonOptGroup") {
+                let cI = comp.children(".optGroupButton");
+                let valueComp;
+                for (let j = 0; j < cI.length; j++) {
+                    cI.eq(j)
+                        .css("background-color", cI.eq(j).css("background-color").replace(/^([^,]*,[^,]*,[^,]*),.*$/, '$1') + ", 0)")
+                        .removeClass("toggledOn");
+                    if (cI.eq(j).attr("data-value") == value + "") {
+                        valueComp = cI.eq(j);
+                    }
+                }
+
+                if (valueComp == undefined) {
+                    comp.attr("data-value", "").attr("data-index", -1);
+                    return;
+                }
+
+                let oldBG = valueComp.css("background-color").replace(/^([^,]*,[^,]*,[^,]*),.*$/, '$1');
+                valueComp.addClass("toggledOn").css("background-color", oldBG + ", 0.6)");
+                comp.attr("data-value", valueComp.attr("data-value")).attr("data-index", valueComp.attr("data-index"));
+            }
+        }
+
+        let syncSelectedValue = (value) => {
+            if (tunableInterface.attr("data-removed") === "true") return;
+
+            let comp = tunableInterface.children().eq(0);
+            if (!comp.length) return;
+
+            let options = JSON.parse(comp.attr("data-componentOptions") || "[]");
+
+            if (value == "") {
+                let currentVal = comp.attr("data-value");
+                let exists = false;
+                if (currentVal != null && currentVal !== "") {
+                    for (let i = 0; i < options.length; i++) {
+                        if (options[i].value == currentVal) {
+                            exists = true;
+                            break;
+                        }
+                    }
+                }
+
+                if (exists) {
+                    if (nt4Client.serverConnectionActive) {
+                        if (!nt4Client.publishedTopics.get(tuneTopic)) {
+                            nt4Client.publishTopic(tuneTopic, "string");
+                        }
+                        nt4Client.addSampleLoopless(tuneTopic, currentVal);
+                    }
+                    setChooserUiValue(comp, currentVal);
+                } else {
+                    setChooserUiValue(comp, "");
+                }
+            } else {
+                setChooserUiValue(comp, value);
+            }
+        }
 
         let optionAdditionHandler = (value) => {
-            if (value == undefined) return;
+            if (value == undefined || tunableInterface.attr("data-removed") === "true") return;
+            resetIfNewSession();
+
             let comp = tunableInterface.children().eq(0)
+            let oldSubIndex = comp.attr("data-subscriptionIndex");
+            let oldSubTopic = comp.attr("data-topic");
+            if (oldSubTopic && oldSubIndex !== undefined && subscribedTopics[oldSubTopic]) {
+                subscribedTopics[oldSubTopic][parseInt(oldSubIndex)] = false;
+            }
+
             let subComp = getComponentSpecificAsObject(comp)
             subComp.type = comp.attr("data-componenttype")
             subComp.autoSend = JSON.parse(comp.attr("data-autoSend"))
             subComp.similarOptions = JSON.parse(comp.attr("data-defaultsimilaroptions"))
-            subComp.topic = baseTopic + "selected/value"
+            subComp.topic = tuneTopic
             subComp.index = -1
             let oldValue = comp.attr("data-value")
             tunableInterface.empty()
@@ -1513,26 +1635,50 @@ export function createTunableInterface(displayName, topic, append, subComponent,
                 )
             }
 
-
-
             subComp.componentOptions = JSON.stringify(options)
             makeComponentFromJson(subComp).appendTo(tunableInterface).addClass("tunableInterfaced").removeClass("editableComponent")
 
             setSelectOpener()
+            hasOptions = true;
 
-            // console.log(value)
+            if (hasReceivedSelectedValue) {
+                syncSelectedValue(latestSelectedValue);
+            }
+        }
+
+        let selectedValueHandler = (value) => {
+            if (value == undefined || tunableInterface.attr("data-removed") === "true") return;
+            resetIfNewSession();
+
+            hasReceivedSelectedValue = true;
+            latestSelectedValue = value;
+
+            if (hasOptions) {
+                syncSelectedValue(value);
+            }
         }
 
         let optionAdditionReference = {
             'jQueryReference': false,
             'parentReference': tunableInterface,
-            'topic': baseTopic + "options",
+            'topic': optionsTopic,
             "allowLoopback": false,
             'valueHandeler': optionAdditionHandler,
         }
 
-        subscribeOrQueue(optionAdditionReference.topic)
+        let selectedValueReference = {
+            'jQueryReference': false,
+            'parentReference': tunableInterface,
+            'topic': valueTopic,
+            "allowLoopback": false,
+            'valueHandeler': selectedValueHandler,
+        }
+
+        subscribeOrQueue(optionsTopic)
         addSubscribedReference(optionAdditionReference)
+
+        subscribeOrQueue(valueTopic)
+        addSubscribedReference(selectedValueReference)
     }
 
     return tunableInterface

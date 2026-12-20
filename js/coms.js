@@ -38,6 +38,8 @@ let queueValueSends = false;
 
 export let isConnected = false;
 
+export let connectionSession = 0;
+
 let queuedTopics = [];
 
 let allSubscribedTopics = [];
@@ -295,6 +297,8 @@ function onConnectCb() {
         for (let i = 0; i < $uiElements.length; i++) {
             let $currentElement = $uiElements.eq(i)
 
+            if ($currentElement.hasClass("tunableInterface")) continue;
+
             if ($currentElement.attr("data-topic")) {
 
                 if ($currentElement.attr("data-topic") == "esc-UNDEFINED-esc" || $currentElement.attr("data-topic") == "esc-UNSET-esc") continue;
@@ -392,6 +396,7 @@ function onDisconnectCb() {
     sidebaredStructs = []
 
     isConnected = false;
+    connectionSession++;
 }
 
 function onDataSent(topic, timestamp, value) {

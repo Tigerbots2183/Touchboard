@@ -1,3 +1,12 @@
+# 2.5.1
+- Updated Selectable Chooser Compatability
+
+- Fixed issue where action and oneShot buttons would dissapear from the users tab when a boolean tunable was selected 
+
+- Fixed various Selectable Chooser bugs
+
+- Fixed an issue where commands would not restart if the value changed for commands v3 library
+
 # 2.5.0
 
 - Commands V3 Support (Recently added, no app update needed)

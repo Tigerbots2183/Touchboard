@@ -1,9 +1,10 @@
-// Library Version 2.3-27:CV3
+// Library Version 2.4-27:CV3
 
 package first.robot.util;
 
 import java.util.HashMap;
 import java.util.concurrent.atomic.AtomicInteger;
+import java.util.function.BooleanSupplier;
 import java.util.function.Supplier;
 
 import org.wpilib.networktables.BooleanPublisher;
@@ -15,12 +16,14 @@ import org.wpilib.networktables.NetworkTableInstance;
 import org.wpilib.networktables.PubSubOption;
 import org.wpilib.networktables.StringSubscriber;
 import org.wpilib.command3.Command;
+import org.wpilib.command3.Coroutine;
+import org.wpilib.command3.Scheduler;
 import org.wpilib.command3.Trigger;
 
 public class Touchboard {
 
-    private static NetworkTableInstance inst = NetworkTableInstance.getDefault();
-    private static NetworkTable datatable = inst.getTable("touchboard");
+    private static final NetworkTableInstance inst = NetworkTableInstance.getDefault();
+    private static final NetworkTable datatable = inst.getTable("touchboard");
 
     public Touchboard() {
     }
@@ -62,8 +65,11 @@ public class Touchboard {
 
         return new Trigger(() -> dataSubscriber.get())
                 .whileTrue(Command.noRequirements((coro) -> {
-                    coro.await(command.get());
-                }).named("TouchboardProxier: " + key));
+                    Command next = command.get();
+                    if (next != null) {
+                        coro.await(next);
+                    }
+                }).withPriority(Command.LOWEST_PRIORITY).named("TouchboardProxier: " + key));
     }
 
     /**
@@ -123,14 +129,12 @@ public class Touchboard {
 
         String key = nextBindingKey(topic);
 
-        return new Trigger(() -> queueSubscriber.readQueueValues().length > 0)
-                .onTrue(Command.noRequirements((coro) -> {
-                    coro.fork(command.get());
-                    while (valueSubscriber.get()) {
-                        // Keeps command alive until toggle is turned off.
-                        coro.yield();
-                    }
-                }).named("TouchboardProxier: " + key));
+        return bindRestartingTrigger(
+                () -> queueSubscriber.readQueueValues().length > 0,
+                command,
+                valueSubscriber::get,
+                null,
+                "TouchboardProxier: " + key);
     }
 
     /**
@@ -173,8 +177,10 @@ public class Touchboard {
 
         String key = nextBindingKey(topic);
 
-        return trigger.onTrue(command).onTrue(Command.noRequirements(
-                (coro) -> dataPublisher.set(false)).named("TouchboardReturner: " + key));
+        return trigger
+                .ifTrue(command)
+                .ifTrue(Command.noRequirements((coro) -> dataPublisher.set(false))
+                        .named("TouchboardResetter: " + key));
     }
 
     /**
@@ -193,14 +199,12 @@ public class Touchboard {
 
         String key = nextBindingKey(topic);
 
-        Command proxy = Command.noRequirements(
-                (coro) -> {
-                    coro.await(command.get());
-                }).named("TouchboardProxier: " + key);
-
-        return new Trigger(() -> dataSubscriber.get())
-                .onTrue(Command.noRequirements((coro) -> dataPublisher.set(false)).named("TouchboardResetter: " + key))
-                .onTrue(proxy);
+        return bindRestartingTrigger(
+                dataSubscriber::get,
+                command,
+                () -> true,
+                () -> dataPublisher.set(false),
+                "TouchboardProxier: " + key);
 
     }
 
@@ -221,7 +225,7 @@ public class Touchboard {
 
     private static HashMap<String, BooleanSubscriber> BooleanSubscriberMap = new HashMap<String, BooleanSubscriber>();
 
-    // AXIS + NUMBER COMPONENT value getter
+    // BUTTON value getter
 
     /**
      * Gets the boolean value of the given topic. This method will not duplicate the
@@ -259,28 +263,7 @@ public class Touchboard {
      * @return The trigger for the axis.
      */
     public static Trigger bindAxis(String topic, Command command) {
-        datatable.getDoubleTopic(topic).publish();
-
-        DoublePublisher feedbackPublisher = datatable.getDoubleTopic("Feedback/" + topic).publish();
-
-        DoubleSubscriber feedbackSubscriber = datatable.getDoubleTopic(topic).subscribe(0);
-
-        DoubleSubscriber dataSubscriber = datatable.getDoubleTopic(topic).subscribe(0,
-                PubSubOption.pollStorage(1), PubSubOption.KEEP_DUPLICATES);
-
-        Trigger trigger = new Trigger(() -> dataSubscriber.readQueueValues().length > 0);
-
-        trigger.onTrue(Command.noRequirements((coro) -> {
-            feedbackPublisher.set(feedbackSubscriber.get());
-
-            coro.await(command);
-            // Scheduler.getDefault().schedule(command);
-        }).named("FeedbackHandler: " + topic));
-
-        // trigger.onTrue(selfCancelingCommand(topic, command));
-
-        return trigger;
-
+        return bindAxis(topic, () -> command);
     }
 
     /**
@@ -292,7 +275,6 @@ public class Touchboard {
      *                moved.
      * @return The trigger for the axis.
      */
-
     public static Trigger bindAxis(String topic, Supplier<Command> command) {
         datatable.getDoubleTopic(topic).publish();
 
@@ -303,21 +285,14 @@ public class Touchboard {
         DoubleSubscriber dataSubscriber = datatable.getDoubleTopic(topic).subscribe(0,
                 PubSubOption.pollStorage(1), PubSubOption.KEEP_DUPLICATES);
 
-        Trigger trigger = new Trigger(() -> dataSubscriber.readQueueValues().length > 0);
         String key = nextBindingKey(topic);
 
-        trigger.onTrue(Command.noRequirements((coro) -> {
-            feedbackPublisher.set(feedbackSubscriber.get());
-
-            coro.await(command.get());
-
-            // Scheduler.getDefault().schedule(selfCancelingCommand(key, command));
-        }).named("TouchboardProxier: " + key));
-
-        // trigger.onTrue(selfCancelingCommand(topic, command));
-
-        return trigger;
-
+        return bindRestartingTrigger(
+                () -> dataSubscriber.readQueueValues().length > 0,
+                command,
+                () -> true,
+                () -> feedbackPublisher.set(feedbackSubscriber.get()),
+                "TouchboardProxier: " + key);
     }
 
     /**
@@ -349,12 +324,7 @@ public class Touchboard {
      * @return The trigger for the number component.
      */
     public static Trigger bindNumberComponent(String topic, Command command) {
-        datatable.getDoubleTopic(topic).publish();
-
-        DoubleSubscriber dataSubscriber = datatable.getDoubleTopic(topic).subscribe(0,
-                PubSubOption.pollStorage(1), PubSubOption.KEEP_DUPLICATES);
-        return new Trigger(() -> dataSubscriber.readQueueValues().length > 0)
-                .onTrue(command);
+        return bindNumberComponent(topic, () -> command);
     }
 
     /**
@@ -374,10 +344,12 @@ public class Touchboard {
 
         String key = nextBindingKey(topic);
 
-        return new Trigger(() -> dataSubscriber.readQueueValues().length > 0)
-                .onTrue(Command.noRequirements((coro) -> {
-                    coro.await(command.get());
-                }).named("TouchboardProxier: " + key));
+        return bindRestartingTrigger(
+                () -> dataSubscriber.readQueueValues().length > 0,
+                command,
+                () -> true,
+                null,
+                "TouchboardProxier: " + key);
     }
 
     /**
@@ -440,12 +412,7 @@ public class Touchboard {
      * @return The trigger for the dropdown.
      */
     public static Trigger bindDropdown(String topic, Command command) {
-
-        StringSubscriber dataSubscriber = datatable.getStringTopic(topic).subscribe("",
-                PubSubOption.pollStorage(2), PubSubOption.KEEP_DUPLICATES);
-
-        return new Trigger(() -> dataSubscriber.readQueueValues().length > 0)
-                .onTrue(command);
+        return bindDropdown(topic, () -> command);
     }
 
     /**
@@ -464,10 +431,12 @@ public class Touchboard {
 
         String key = nextBindingKey(topic);
 
-        return new Trigger(() -> dataSubscriber.readQueueValues().length > 0)
-                .onTrue(Command.noRequirements((coro) -> {
-                    coro.await(command.get());
-                }).named("TouchboardProxier: " + key));
+        return bindRestartingTrigger(
+                () -> dataSubscriber.readQueueValues().length > 0,
+                command,
+                () -> true,
+                null,
+                "TouchboardProxier: " + key);
     }
 
     /**
@@ -499,12 +468,7 @@ public class Touchboard {
      * @return The trigger for the opt group.
      */
     public static Trigger bindOptGroup(String topic, Command command) {
-
-        StringSubscriber dataSubscriber = datatable.getStringTopic(topic).subscribe("",
-                PubSubOption.pollStorage(2), PubSubOption.KEEP_DUPLICATES);
-
-        return new Trigger(() -> dataSubscriber.readQueueValues().length > 0)
-                .onTrue(command);
+        return bindOptGroup(topic, () -> command);
     }
 
     /**
@@ -523,10 +487,12 @@ public class Touchboard {
 
         String key = nextBindingKey(topic);
 
-        return new Trigger(() -> dataSubscriber.readQueueValues().length > 0)
-                .onTrue(Command.noRequirements((coro) -> {
-                    coro.await(command.get());
-                }).named("TouchboardProxier: " + key));
+        return bindRestartingTrigger(
+                () -> dataSubscriber.readQueueValues().length > 0,
+                command,
+                () -> true,
+                null,
+                "TouchboardProxier: " + key);
     }
 
     /**
@@ -580,6 +546,83 @@ public class Touchboard {
 
     private static String nextBindingKey(String topic) {
         return topic + "#" + commandBindingCounter.incrementAndGet();
+    }
+
+    /**
+     * Creates a trigger backed by a lowest-priority supervisor coroutine that
+     * reacts to every true poll (including consecutive ticks), cancels any
+     * previously forked child command, and optionally starts a new command from the
+     * supplier.
+     *
+     * @param hasUpdate       Condition checked on each trigger poll.
+     * @param commandSupplier Supplies the command to run when {@code shouldRun} is
+     *                        true.
+     * @param shouldRun       Whether a new command should be started on this event;
+     *                        if false, any active child command is canceled.
+     * @param onEvent         Optional callback executed once per event before
+     *                        restarting the command (e.g., feedback or reset).
+     * @param name            Command name for the supervisor coroutine.
+     * @return The bound trigger.
+     */
+    private static Trigger bindRestartingTrigger(
+            BooleanSupplier hasUpdate,
+            Supplier<Command> commandSupplier,
+            BooleanSupplier shouldRun,
+            Runnable onEvent,
+            String name) {
+        long[] eventVersion = { 0 };
+        Trigger trigger = new Trigger(() -> {
+            if (hasUpdate.getAsBoolean()) {
+                eventVersion[0]++;
+                return true;
+            }
+            return false;
+        });
+
+        Command proxy = Command.noRequirements((coro) -> {
+            coro.setCancelOnForkFailure(false);
+            long seenVersion = -1;
+            Command runningChild = null;
+            int runningChildRunId = 0;
+
+            while (seenVersion != eventVersion[0]
+                    || (runningChild != null && coro.scheduler().runId(runningChild) == runningChildRunId)) {
+                if (seenVersion != eventVersion[0]) {
+                    seenVersion = eventVersion[0];
+
+                    if (onEvent != null) {
+                        onEvent.run();
+                    }
+
+                    if (runningChild != null && coro.scheduler().runId(runningChild) == runningChildRunId) {
+                        coro.scheduler().cancel(runningChild);
+                    }
+                    runningChild = null;
+                    runningChildRunId = 0;
+
+                    if (shouldRun.getAsBoolean()) {
+                        Command next = commandSupplier.get();
+                        if (next != null) {
+                            Coroutine.ForkResult result = coro.fork(next);
+                            if (result.successful() && !result.getForkedCommands().isEmpty()) {
+                                Scheduler.ScheduleResult.Successful forked = result.getForkedCommands().get(0);
+                                if (forked instanceof Scheduler.ScheduleResult.Success
+                                        && coro.scheduler().runId(forked.command()) == forked.runId()) {
+                                    runningChild = forked.command();
+                                    runningChildRunId = forked.runId();
+                                }
+                            }
+                        }
+                    }
+                }
+
+                if (runningChild != null && coro.scheduler().runId(runningChild) == runningChildRunId) {
+                    coro.yield();
+                }
+            }
+        }).withPriority(Command.LOWEST_PRIORITY).named(name);
+
+        return trigger.ifTrue(proxy);
     }
 
 }

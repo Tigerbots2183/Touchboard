@@ -274,14 +274,24 @@ function bindTrashCan() {
                 let indexes = JSON.parse($ct.attr("data-subscriptionIndexes"))
 
                 for (let i = 0; i < topics.length; i++) {
-                    subscribedTopics[topics[i].split("|")[0]][indexes[topics[i]]] = false;
+                    if (subscribedTopics[topics[i].split("|")[0]]) {
+                        subscribedTopics[topics[i].split("|")[0]][indexes[topics[i]]] = false;
+                    }
                 }
-            } else {
-                subscribedTopics[$ct.attr('data-topic').split("|")[0]][index] = false
+            } else if ($ct.attr('data-topic')) {
+                let subTopic = $ct.attr('data-topic').split("|")[0]
+                if (subscribedTopics[subTopic]) {
+                    subscribedTopics[subTopic][index] = false
+                }
             }
 
-            if($ct.parent().hasClass("tunableInterface")){
-               $ct.parent().remove() 
+            if ($ct.hasClass("tunableInterface")) {
+                $ct.attr("data-removed", "true")
+            }
+
+            if ($ct.parent().hasClass("tunableInterface")) {
+                $ct.parent().attr("data-removed", "true")
+                $ct.parent().remove()
             }
 
             $ct.remove()
@@ -1832,7 +1842,8 @@ export function topicToSidebar(topic, schemasPassed = false) {
                 continue
             }
             if (split[i - 1] == "Tunables") {
-                createButton(split[i].split(":")[0], i, topic.name, "chooser", false, true)
+                let chooserTopic = "/" + split.slice(0, i + 1).join("/") + "/.type"
+                createButton(split[i].split(":")[0], i, chooserTopic, "chooser", false, true)
             }
             createFolder(split[i], i)
         }
@@ -1854,8 +1865,10 @@ export function topicToSidebar(topic, schemasPassed = false) {
             h1.css("text-decoration", 'underline')
         }
 
-        currentPath[split] = topic
-        currentPath[split]["esc-esc-$-esc-esc"] = parentDiv
+        if (topictype !== "chooser") {
+            currentPath[split] = topic
+            currentPath[split]["esc-esc-$-esc-esc"] = parentDiv
+        }
 
         let $allOf = $(parentDiv).add(image).add(h1)
 
@@ -1892,7 +1905,7 @@ export function topicToSidebar(topic, schemasPassed = false) {
             typeString = topic.type
         } else if (topictype.includes("chooser")) {
             src = "ChooserIcon.png"
-            typeString = topic.type
+            typeString = "string"
         }
 
         if (topictype.includes("[]")) {
@@ -1960,28 +1973,35 @@ export function topicToSidebar(topic, schemasPassed = false) {
 
                     }
 
-                    $("." + topic.type + "OutputComponents").css("display", "flex")
+                    $("." + typeString + "OutputComponents").css("display", "flex")
 
-                    if (topic.type == "boolean") {
-                        $(".actionButton").css("display", "none")
-                        $(".oneShotButton").css("display", "none")
+                    if (typeString == "boolean") {
+                        $(".inputComponents").children(".actionButton").css("display", "none")
+                        $(".inputComponents").children(".oneShotButton").css("display", "none")
                     }
 
                     outputComponents.tunable = true;
+                } else {
+                    outputComponents.tunable = false;
                 }
 
                 $("." + typeString + "OutputComponents").css("display", "flex")
             }
 
             //Object that holds sidebar data, set the current topic to that.
-            outputComponents.topic = topic
-
-            if (topic.type.includes("struct")) {
-                // outputComponents.topic.name = fullpath
+            if (topictype == "chooser") {
+                outputComponents.topic = { ...topic, name: fullpath, type: "string" }
                 outputComponents.fullpath = fullpath
             } else {
-                outputComponents.fullpath = topic.name
+                outputComponents.topic = topic
 
+                if (topic.type.includes("struct")) {
+                    // outputComponents.topic.name = fullpath
+                    outputComponents.fullpath = fullpath
+                } else {
+                    outputComponents.fullpath = topic.name
+
+                }
             }
 
         })
